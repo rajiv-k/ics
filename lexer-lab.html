@@ -1,0 +1,1113 @@
+<title>ICS Lexer Lab</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="An interactive teaching tool that visualizes how a lexer and parser work, using a Rob Pike style state-function scanner for the iCalendar (.ics) format. Step forward and back through the scan to watch the state machine read characters, emit tokens, and build a component tree. Two tabs: Lexer shows the state machine, character ribbon and token stream; Parser shows the token stream, component stack and growing tree. Also called a lexer visualizer, tokenizer demo, or scanner playground.">
+<style>
+  /* Layout: a lab workbench — shared source + controls on top, a tabbed live-state canvas below (left = what's being scanned, right = machine state). */
+  :root {
+    --bg: hsl(248 30% 97%);
+    --surface: hsl(250 40% 100%);
+    --surface-2: hsl(248 32% 95%);
+    --surface-3: hsl(248 30% 92.5%);
+    --border: hsl(248 24% 88%);
+    --border-strong: hsl(248 20% 80%);
+    --fg: hsl(249 30% 15%);
+    --muted: hsl(248 12% 46%);
+    --faint: hsl(248 16% 70%);
+    --accent: hsl(258 78% 58%);
+    --accent-ink: hsl(258 70% 46%);
+    --accent-soft: hsl(258 78% 58% / 0.12);
+    --cursor: hsl(14 88% 54%);
+    --ok: hsl(158 62% 36%);
+    --err: hsl(352 74% 50%);
+    --err-soft: hsl(352 74% 50% / 0.12);
+
+    /* token-type hues (shared by chips, ribbon highlight, diagram nodes) */
+    --t-name: hsl(258 72% 56%);
+    --t-param-name: hsl(199 78% 40%);
+    --t-param-value: hsl(168 60% 34%);
+    --t-value: hsl(32 82% 44%);
+    --t-eof: hsl(248 10% 50%);
+    --t-error: hsl(352 74% 50%);
+
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: "Inter", system-ui, -apple-system, sans-serif;
+    --display: "Space Grotesk", var(--sans);
+
+    --r: 12px;
+    --shadow: 0 1px 2px hsl(249 30% 15% / 0.05), 0 8px 24px -16px hsl(249 30% 15% / 0.28);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: hsl(250 24% 9%);
+      --surface: hsl(250 22% 12.5%);
+      --surface-2: hsl(250 20% 16%);
+      --surface-3: hsl(250 18% 20%);
+      --border: hsl(250 16% 24%);
+      --border-strong: hsl(250 14% 34%);
+      --fg: hsl(250 30% 94%);
+      --muted: hsl(250 14% 64%);
+      --faint: hsl(250 14% 42%);
+      --accent: hsl(258 86% 72%);
+      --accent-ink: hsl(258 90% 80%);
+      --accent-soft: hsl(258 86% 72% / 0.16);
+      --cursor: hsl(16 90% 62%);
+      --ok: hsl(158 58% 56%);
+      --err: hsl(352 82% 70%);
+      --err-soft: hsl(352 82% 70% / 0.16);
+      --t-name: hsl(258 86% 74%);
+      --t-param-name: hsl(199 82% 62%);
+      --t-param-value: hsl(166 62% 54%);
+      --t-value: hsl(36 88% 62%);
+      --t-eof: hsl(250 12% 62%);
+      --t-error: hsl(352 82% 70%);
+      color-scheme: dark;
+      --shadow: 0 1px 2px hsl(0 0% 0% / 0.3), 0 10px 30px -18px hsl(0 0% 0% / 0.7);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: hsl(250 24% 9%);
+    --surface: hsl(250 22% 12.5%);
+    --surface-2: hsl(250 20% 16%);
+    --surface-3: hsl(250 18% 20%);
+    --border: hsl(250 16% 24%);
+    --border-strong: hsl(250 14% 34%);
+    --fg: hsl(250 30% 94%);
+    --muted: hsl(250 14% 64%);
+    --faint: hsl(250 14% 42%);
+    --accent: hsl(258 86% 72%);
+    --accent-ink: hsl(258 90% 80%);
+    --accent-soft: hsl(258 86% 72% / 0.16);
+    --cursor: hsl(16 90% 62%);
+    --ok: hsl(158 58% 56%);
+    --err: hsl(352 82% 70%);
+    --err-soft: hsl(352 82% 70% / 0.16);
+    --t-name: hsl(258 86% 74%);
+    --t-param-name: hsl(199 82% 62%);
+    --t-param-value: hsl(166 62% 54%);
+    --t-value: hsl(36 88% 62%);
+    --t-eof: hsl(250 12% 62%);
+    --t-error: hsl(352 82% 70%);
+    color-scheme: dark;
+    --shadow: 0 1px 2px hsl(0 0% 0% / 0.3), 0 10px 30px -18px hsl(0 0% 0% / 0.7);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--sans);
+    line-height: 1.5;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 0 3rem;
+    max-width: 1200px;
+    margin: 0 auto;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0 0 auto;
+    height: env(safe-area-inset-top, 0px);
+    background: var(--bg);
+    z-index: 60;
+  }
+  h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; text-wrap: balance; }
+  p { margin: 0; }
+  button { font-family: inherit; }
+
+  .top {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 1rem; flex-wrap: wrap; padding-top: 1.6rem; padding-bottom: 0.4rem;
+  }
+  .brand h1 { font-size: clamp(1.4rem, 1rem + 2vw, 2rem); letter-spacing: -0.02em; }
+  .brand .kicker {
+    font-family: var(--mono); font-size: 0.7rem; letter-spacing: 0.18em;
+    text-transform: uppercase; color: var(--accent-ink); margin-bottom: 0.3rem;
+  }
+  .brand .tag { color: var(--muted); font-size: 0.92rem; max-width: 56ch; margin-top: 0.3rem; }
+  .theme-btn {
+    background: var(--surface); color: var(--muted); border: 1px solid var(--border);
+    border-radius: 999px; padding: 0.4rem 0.8rem; font-size: 0.8rem; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 0.4rem;
+  }
+  .theme-btn:hover { color: var(--fg); border-color: var(--border-strong); }
+
+  /* pipeline */
+  .pipeline {
+    display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;
+    margin: 0.8rem 0 0.4rem; font-family: var(--mono); font-size: 0.78rem;
+  }
+  .stage {
+    padding: 0.3rem 0.7rem; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--muted); white-space: nowrap;
+  }
+  .stage.data { background: transparent; border-style: dashed; }
+  .stage.machine { cursor: pointer; font-weight: 600; }
+  .stage.machine:hover { border-color: var(--accent); color: var(--accent-ink); }
+  .stage.active { background: var(--accent); color: white; border-color: var(--accent); }
+  :root[data-theme="dark"] .stage.active, :root:not([data-theme="light"]) .stage.active { color: hsl(250 24% 9%); }
+  .pipe-arrow { color: var(--faint); }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r); box-shadow: var(--shadow);
+  }
+
+  /* source */
+  .source { margin-top: 0.6rem; padding: 0.9rem; }
+  .source-head { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 0.6rem; }
+  .source-head label { font-size: 0.78rem; color: var(--muted); font-weight: 500; }
+  select, .btn {
+    font-family: var(--sans); font-size: 0.82rem; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--fg);
+    padding: 0.4rem 0.7rem; cursor: pointer;
+  }
+  select:hover, .btn:hover { border-color: var(--border-strong); }
+  .btn.primary { background: var(--accent); color: white; border-color: var(--accent); font-weight: 600; }
+  :root[data-theme="dark"] .btn.primary, :root:not([data-theme="light"]) .btn.primary { color: hsl(250 24% 9%); }
+  .btn.primary:hover { filter: brightness(1.05); }
+  textarea {
+    width: 100%; min-height: 128px; resize: vertical;
+    font-family: var(--mono); font-size: 0.86rem; line-height: 1.55;
+    color: var(--fg); background: var(--surface-2);
+    border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem 0.7rem;
+  }
+  textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .fold-note {
+    font-size: 0.78rem; color: var(--muted); margin-top: 0.5rem;
+    display: flex; align-items: center; gap: 0.4rem;
+  }
+  .fold-badge {
+    font-family: var(--mono); font-size: 0.72rem; color: var(--accent-ink);
+    background: var(--accent-soft); border-radius: 6px; padding: 0.12rem 0.45rem;
+  }
+
+  /* tabs */
+  .tabs { display: flex; gap: 0.4rem; margin: 1rem 0 0; }
+  .tab {
+    border: 1px solid var(--border); border-bottom: none;
+    background: var(--surface-2); color: var(--muted);
+    padding: 0.55rem 1.1rem; border-radius: 10px 10px 0 0; cursor: pointer;
+    font-weight: 600; font-size: 0.9rem; font-family: var(--display);
+  }
+  .tab[aria-selected="true"] { background: var(--surface); color: var(--fg); border-color: var(--border-strong); }
+  .tab:hover:not([aria-selected="true"]) { color: var(--fg); }
+
+  /* controls (sticky) */
+  .controls {
+    position: sticky; top: env(safe-area-inset-top, 0px); z-index: 40;
+    display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
+    padding: 0.6rem 0.8rem; background: var(--surface);
+    border: 1px solid var(--border-strong); border-radius: 0 10px 10px 10px;
+    box-shadow: var(--shadow);
+  }
+  .ctrl {
+    width: 38px; height: 38px; display: inline-grid; place-items: center;
+    border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2);
+    color: var(--fg); cursor: pointer; font-size: 1rem;
+  }
+  .ctrl:hover:not(:disabled) { border-color: var(--border-strong); }
+  .ctrl:disabled { opacity: 0.4; cursor: default; }
+  .ctrl.play { width: auto; padding: 0 0.9rem; gap: 0.4rem; font-weight: 600; font-size: 0.85rem; }
+  .counter {
+    font-family: var(--mono); font-size: 0.8rem; color: var(--muted);
+    margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .scrub { flex: 1 1 160px; min-width: 120px; accent-color: var(--accent); }
+  .speed { display: flex; align-items: center; gap: 0.4rem; font-size: 0.75rem; color: var(--muted); }
+  .speed input { accent-color: var(--accent); width: 80px; }
+
+  /* panels */
+  .panel {
+    border: 1px solid var(--border-strong); border-top: none;
+    border-radius: 0 0 var(--r) var(--r); background: var(--surface);
+    padding: 1rem; margin-top: 0.6rem;
+  }
+  .panel.card { margin-top: 0.6rem; }
+
+  .narrate {
+    display: flex; gap: 0.7rem; align-items: flex-start;
+    padding: 0.8rem 0.9rem; border-radius: 10px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    margin-bottom: 1rem;
+  }
+  .narrate .state-pill {
+    font-family: var(--mono); font-size: 0.74rem; font-weight: 700;
+    padding: 0.28rem 0.55rem; border-radius: 7px; white-space: nowrap;
+    border: 1px solid currentColor; flex-shrink: 0;
+  }
+  .narrate .body { min-width: 0; }
+  .narrate .action {
+    font-family: var(--mono); font-size: 0.68rem; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--muted); font-weight: 700;
+  }
+  .narrate .desc { font-size: 1rem; margin-top: 0.15rem; }
+  .narrate.is-error { background: var(--err-soft); border-color: var(--err); }
+  .narrate.is-error .desc { color: var(--err); }
+
+  .grid { display: grid; gap: 0.8rem; }
+  .lex-grid { grid-template-columns: 1.1fr 1fr; }
+  .parse-grid { grid-template-columns: 220px 1fr; }
+  @media (max-width: 760px) { .lex-grid, .parse-grid { grid-template-columns: 1fr; } }
+
+  .box {
+    border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2);
+    padding: 0.75rem 0.8rem; min-width: 0;
+  }
+  .box > h3 {
+    font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--muted); font-family: var(--mono); font-weight: 700; margin-bottom: 0.6rem;
+  }
+  .box.span2 { grid-column: 1 / -1; }
+
+  /* ribbon */
+  .ribbon {
+    font-family: var(--mono); font-size: 1.02rem; line-height: 2.1;
+    --tok-color: var(--t-name); word-break: break-all;
+  }
+  .ribbon .cell {
+    display: inline-block; min-width: 0.72em; text-align: center;
+    border-radius: 4px; padding: 0.05em 0.02em; position: relative;
+    color: var(--fg); transition: background-color 0.1s, color 0.1s;
+  }
+  .ribbon .cell.sp { color: var(--faint); }
+  .ribbon .cell.nl { color: var(--faint); }
+  .ribbon .cell.done { color: var(--faint); }
+  .ribbon .cell.done.sp, .ribbon .cell.done.nl { color: var(--border-strong); }
+  .ribbon .cell.tok {
+    background: color-mix(in srgb, var(--tok-color) 20%, transparent);
+    color: var(--tok-color); font-weight: 700;
+  }
+  .ribbon .cell.cursor { box-shadow: inset 2px 0 0 var(--cursor); }
+  .ribbon .cell.cursor::after {
+    content: ""; position: absolute; left: -1px; top: -0.1em; bottom: -0.1em;
+    width: 2px; background: var(--cursor); border-radius: 2px;
+    animation: blink 1s steps(2) infinite;
+  }
+  .ribbon .cell.end { color: var(--faint); min-width: 1em; }
+  @keyframes blink { 50% { opacity: 0.2; } }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin-top: 0.7rem; font-size: 0.74rem; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
+  .swatch { width: 0.85em; height: 0.85em; border-radius: 3px; display: inline-block; }
+  .sw-tok { background: color-mix(in srgb, var(--accent) 22%, transparent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .sw-cursor { background: var(--cursor); }
+  .sw-done { background: var(--faint); }
+
+  /* vars */
+  .vars { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.5rem; }
+  .var {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 0.45rem 0.6rem;
+  }
+  .var .k { font-family: var(--mono); font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+  .var .v { font-family: var(--mono); font-size: 1.1rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .var .v.rune { color: var(--cursor); }
+
+  /* state diagram */
+  .sd-wrap { overflow-x: auto; }
+  svg.sd { width: 100%; min-width: 300px; height: auto; display: block; }
+  .sd-node rect { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.5; transition: fill 0.15s, stroke 0.15s; }
+  .sd-node text { font-family: var(--mono); font-size: 12px; fill: var(--muted); font-weight: 600; }
+  .sd-node[data-t] rect { stroke: var(--node-c); }
+  .sd-node.active rect { fill: var(--node-c); }
+  .sd-node.active text { fill: var(--surface); font-weight: 700; }
+  .sd-edge { fill: none; stroke: var(--faint); stroke-width: 1.4; }
+  .sd-elabel { font-family: var(--mono); font-size: 11px; fill: var(--muted); }
+
+  /* tokens */
+  .tokens { display: flex; flex-wrap: wrap; gap: 0.4rem; align-content: flex-start; max-height: 260px; overflow-y: auto; }
+  .token {
+    font-family: var(--mono); font-size: 0.78rem; border-radius: 7px;
+    border: 1px solid; padding: 0.22rem 0.5rem; display: inline-flex; gap: 0.35rem; align-items: baseline;
+    background: var(--surface);
+  }
+  .token .ty { font-size: 0.64rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.85; }
+  .token .vl { font-weight: 700; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .token.latest { box-shadow: 0 0 0 2px var(--accent-soft); }
+  .token.t-name { color: var(--t-name); border-color: var(--t-name); }
+  .token.t-param-name { color: var(--t-param-name); border-color: var(--t-param-name); }
+  .token.t-param-value { color: var(--t-param-value); border-color: var(--t-param-value); }
+  .token.t-value { color: var(--t-value); border-color: var(--t-value); }
+  .token.t-eof { color: var(--t-eof); border-color: var(--t-eof); }
+  .token.t-error { color: var(--t-error); border-color: var(--t-error); }
+  .muted { color: var(--muted); font-size: 0.85rem; }
+
+  /* parser */
+  .stack { display: flex; flex-direction: column-reverse; gap: 0.4rem; justify-content: flex-start; }
+  .stack .frame {
+    font-family: var(--mono); font-size: 0.82rem; font-weight: 600;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+    padding: 0.4rem 0.6rem; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;
+  }
+  .stack .frame.top { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+  .stack .frame .depth { color: var(--faint); font-size: 0.7rem; }
+  .stack .empty { color: var(--muted); font-size: 0.82rem; font-style: italic; }
+
+  .build { display: grid; gap: 0.35rem; }
+  .build .row { display: flex; gap: 0.5rem; align-items: baseline; font-family: var(--mono); font-size: 0.82rem; }
+  .build .lbl { color: var(--muted); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.08em; min-width: 5.5ch; }
+  .build .pname { color: var(--t-name); font-weight: 700; }
+  .build .pparam { color: var(--t-param-name); }
+  .build .pval { color: var(--t-value); font-weight: 700; word-break: break-all; }
+  .build .pending { color: var(--faint); font-style: italic; }
+
+  .tree { font-family: var(--mono); font-size: 0.84rem; display: grid; gap: 0.3rem; }
+  .cnode { border-left: 2px solid var(--border); padding-left: 0.7rem; margin-left: 0.1rem; display: grid; gap: 0.3rem; }
+  .cnode.open { border-color: var(--accent); }
+  .chead { font-weight: 700; display: flex; align-items: center; gap: 0.5rem; color: var(--accent-ink); }
+  .badge-open { font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ok); border: 1px solid var(--ok); border-radius: 5px; padding: 0 0.3rem; font-weight: 700; }
+  .props { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.2rem; }
+  .pnode { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: baseline; }
+  .pnode .pname { color: var(--t-name); font-weight: 600; }
+  .pnode .pparams { color: var(--t-param-name); font-size: 0.76rem; }
+  .pnode .pval { color: var(--fg); word-break: break-all; }
+  .pnode .pval::before { content: ": "; color: var(--faint); }
+
+  .chip {
+    font-family: var(--mono); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em;
+    text-transform: uppercase; padding: 0.2rem 0.5rem; border-radius: 6px; border: 1px solid currentColor;
+  }
+  .chip.begin { color: var(--ok); }
+  .chip.end { color: var(--muted); }
+  .chip.property { color: var(--accent-ink); }
+  .chip.read { color: var(--t-param-name); }
+  .chip.done { color: var(--ok); }
+  .chip.error { color: var(--err); }
+
+  footer { color: var(--muted); font-size: 0.78rem; margin-top: 1.4rem; line-height: 1.6; }
+  footer code { font-family: var(--mono); background: var(--surface-2); padding: 0.05rem 0.3rem; border-radius: 4px; }
+  kbd {
+    font-family: var(--mono); font-size: 0.72rem; background: var(--surface-2);
+    border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 5px; padding: 0.05rem 0.35rem;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+
+<header class="top">
+  <div class="brand">
+    <div class="kicker">Lexical scanning · Rob Pike style</div>
+    <h1>ICS Lexer Lab</h1>
+    <p class="tag">Watch a state-machine scanner turn raw iCalendar text into tokens, then watch a parser fold those tokens into a component tree. Step one move at a time.</p>
+  </div>
+  <button class="theme-btn" id="themeBtn" type="button" aria-label="Toggle colour theme"><span id="themeIcon">◑</span> <span id="themeLabel">Theme</span></button>
+</header>
+
+<div class="pipeline" aria-hidden="false">
+  <span class="stage data">source text</span>
+  <span class="pipe-arrow">→</span>
+  <span class="stage machine" id="pipeLex" role="button" tabindex="0">Lexer</span>
+  <span class="pipe-arrow">→</span>
+  <span class="stage data">tokens</span>
+  <span class="pipe-arrow">→</span>
+  <span class="stage machine" id="pipeParse" role="button" tabindex="0">Parser</span>
+  <span class="pipe-arrow">→</span>
+  <span class="stage data">component tree</span>
+</div>
+
+<section class="source card">
+  <div class="source-head">
+    <label for="preset">Sample</label>
+    <select id="preset">
+      <option value="min">Minimal calendar</option>
+      <option value="params">Parameters &amp; dates</option>
+      <option value="fold">Folded &amp; quoted</option>
+      <option value="err">Mismatched END (parser error)</option>
+    </select>
+    <button class="btn primary" id="rescan" type="button">↻ Rescan</button>
+  </div>
+  <textarea id="input" spellcheck="false" aria-label="iCalendar source text"></textarea>
+  <div class="fold-note" id="foldNote" hidden></div>
+</section>
+
+<div class="tabs" role="tablist">
+  <button class="tab" id="tabLex" role="tab" aria-selected="true" aria-controls="lexPanel">Lexer</button>
+  <button class="tab" id="tabParse" role="tab" aria-selected="false" aria-controls="parsePanel">Parser</button>
+</div>
+
+<div class="controls">
+  <button class="ctrl" id="btnPrev" type="button" title="Previous step (←)">‹</button>
+  <button class="ctrl play" id="btnPlay" type="button" title="Play / pause (space)"><span id="playIcon">▶</span><span id="playLabel">Play</span></button>
+  <button class="ctrl" id="btnNext" type="button" title="Next step (→)">›</button>
+  <button class="ctrl" id="btnReset" type="button" title="Back to start">⤺</button>
+  <input class="scrub" id="scrub" type="range" min="0" max="0" value="0" aria-label="Step position">
+  <span class="speed">slow <input id="speed" type="range" min="1" max="20" value="7" aria-label="Playback speed"> fast</span>
+  <span class="counter" id="counter">0 / 0</span>
+</div>
+
+<!-- LEXER PANEL -->
+<section class="panel" id="lexPanel" role="tabpanel" aria-labelledby="tabLex">
+  <div class="narrate" id="lexNarrate">
+    <span class="state-pill" id="lexState">lexName</span>
+    <div class="body">
+      <div class="action" id="lexAction">start</div>
+      <div class="desc" id="lexDesc">Press Play or step forward to begin.</div>
+    </div>
+  </div>
+
+  <div class="box span2" style="margin-bottom:0.8rem">
+    <h3>Input being scanned — the lexer reads one character at a time</h3>
+    <div class="ribbon" id="ribbon"></div>
+    <div class="legend">
+      <span><span class="swatch sw-done"></span> already consumed</span>
+      <span><span class="swatch sw-tok"></span> current lexeme (start → pos)</span>
+      <span><span class="swatch sw-cursor"></span> cursor at pos</span>
+      <span>·&nbsp;= space&nbsp;&nbsp;⏎&nbsp;= newline</span>
+    </div>
+  </div>
+
+  <div class="grid lex-grid">
+    <div class="box">
+      <h3>Scanner variables</h3>
+      <div class="vars">
+        <div class="var"><div class="k">start</div><div class="v" id="vStart">0</div></div>
+        <div class="var"><div class="k">pos</div><div class="v" id="vPos">0</div></div>
+        <div class="var"><div class="k">width</div><div class="v" id="vWidth">0</div></div>
+        <div class="var"><div class="k">last read</div><div class="v rune" id="vRune">–</div></div>
+      </div>
+      <div class="box" style="margin-top:0.7rem;background:var(--surface)">
+        <h3>State machine</h3>
+        <div class="sd-wrap">
+          <svg class="sd" viewBox="0 0 470 250" role="img" aria-label="Lexer state diagram">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0 0 L10 5 L0 10 z" fill="var(--faint)"/>
+              </marker>
+            </defs>
+            <!-- edges -->
+            <path class="sd-edge" d="M190 55 L300 55" marker-end="url(#arrow)"/>
+            <text class="sd-elabel" x="238" y="46">;</text>
+            <path class="sd-edge" d="M360 82 L360 168" marker-end="url(#arrow)"/>
+            <text class="sd-elabel" x="366" y="128">=</text>
+            <path class="sd-edge" d="M300 185 L190 185" marker-end="url(#arrow)"/>
+            <text class="sd-elabel" x="238" y="177">:</text>
+            <path class="sd-edge" d="M120 160 L120 82" marker-end="url(#arrow)"/>
+            <text class="sd-elabel" x="96" y="124">⏎</text>
+            <path class="sd-edge" d="M150 78 L300 160" marker-end="url(#arrow)"/>
+            <text class="sd-elabel" x="214" y="128">:</text>
+            <path class="sd-edge" d="M300 150 L250 125 L300 128" marker-end="url(#arrow)"/>
+            <text class="sd-elabel" x="238" y="112">;</text>
+            <path class="sd-edge" d="M392 200 C440 200 440 150 400 160" marker-end="url(#arrow)"/>
+            <text class="sd-elabel" x="430" y="185">,</text>
+            <!-- nodes -->
+            <g class="sd-node" id="sd-lexName" data-t="name" style="--node-c:var(--t-name)">
+              <rect x="40" y="35" width="150" height="40" rx="9"/>
+              <text x="115" y="60" text-anchor="middle">lexName</text>
+            </g>
+            <g class="sd-node" id="sd-lexParamName" data-t="param-name" style="--node-c:var(--t-param-name)">
+              <rect x="285" y="35" width="150" height="40" rx="9"/>
+              <text x="360" y="60" text-anchor="middle">lexParamName</text>
+            </g>
+            <g class="sd-node" id="sd-lexParamValue" data-t="param-value" style="--node-c:var(--t-param-value)">
+              <rect x="285" y="165" width="150" height="40" rx="9"/>
+              <text x="360" y="190" text-anchor="middle">lexParamValue</text>
+            </g>
+            <g class="sd-node" id="sd-lexValue" data-t="value" style="--node-c:var(--t-value)">
+              <rect x="40" y="165" width="150" height="40" rx="9"/>
+              <text x="115" y="190" text-anchor="middle">lexValue</text>
+            </g>
+          </svg>
+        </div>
+      </div>
+    </div>
+
+    <div class="box">
+      <h3>Tokens emitted <span id="lexTokCount" class="muted"></span></h3>
+      <div class="tokens" id="tokens"></div>
+    </div>
+  </div>
+</section>
+
+<!-- PARSER PANEL -->
+<section class="panel" id="parsePanel" role="tabpanel" aria-labelledby="tabParse" hidden>
+  <div class="narrate" id="parseNarrate">
+    <span class="chip read" id="parseChip">start</span>
+    <div class="body">
+      <div class="action" id="parseAction">parser</div>
+      <div class="desc" id="parseDesc">The parser consumes the token stream and builds a tree. Step forward to begin.</div>
+    </div>
+  </div>
+
+  <div class="box span2" style="margin-bottom:0.8rem">
+    <h3>Token stream — the parser consumes these left to right</h3>
+    <div class="tokens" id="pTokens"></div>
+  </div>
+
+  <div class="grid parse-grid">
+    <div class="box">
+      <h3>Component stack</h3>
+      <div class="stack" id="stack"></div>
+      <div class="box" style="margin-top:0.7rem;background:var(--surface)">
+        <h3>Content line being read</h3>
+        <div class="build" id="build"></div>
+      </div>
+    </div>
+    <div class="box">
+      <h3>Component tree <span id="treeCount" class="muted"></span></h3>
+      <div class="tree" id="tree"></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <p><strong>How to read this:</strong> the lexer is a state machine — each state is a function that reads characters until it recognises a delimiter, emits a token, and hands control to the next state. The parser never touches characters; it only reads the token stream and uses a stack to open and close nested components.</p>
+  <p>Keys: <kbd>←</kbd> / <kbd>→</kbd> step · <kbd>Space</kbd> play/pause. The scanner runs on the <em>unfolded</em> text, so folded continuation lines (<code>CRLF</code> + space) are joined before lexing.</p>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  var EOF = -1;
+
+  var PRESETS = {
+    min:
+      "BEGIN:VCALENDAR\n" +
+      "VERSION:2.0\n" +
+      "BEGIN:VEVENT\n" +
+      "UID:holiday-01@rajiv-k\n" +
+      "DTSTART;VALUE=DATE:20270101\n" +
+      "SUMMARY:New Year\n" +
+      "END:VEVENT\n" +
+      "END:VCALENDAR\n",
+    params:
+      "BEGIN:VCALENDAR\n" +
+      "BEGIN:VEVENT\n" +
+      "DTSTART;VALUE=DATE;TZID=Asia/Kolkata:20270101\n" +
+      "ATTENDEE;ROLE=REQ-PARTICIPANT;CN=\"Rajiv K\":mailto:rajiv@example.com\n" +
+      "CATEGORIES:HOLIDAY,INDIA,BANGALORE\n" +
+      "END:VEVENT\n" +
+      "END:VCALENDAR\n",
+    fold:
+      "BEGIN:VCALENDAR\n" +
+      "SUMMARY:A long holiday note that was\n folded onto a second line\n" +
+      "ATTENDEE;CN=\"Priya, R\":mailto:priya@example.com\n" +
+      "END:VCALENDAR\n",
+    err:
+      "BEGIN:VCALENDAR\n" +
+      "BEGIN:VEVENT\n" +
+      "SUMMARY:Oops\n" +
+      "END:VTODO\n" +
+      "END:VCALENDAR\n"
+  };
+
+  var STATE_BLURB = {
+    lexName: "Reads the property or component name at the line start, up to “;” or “:”.",
+    lexParamName: "Reads a parameter name, up to the “=”.",
+    lexParamValue: "Reads one parameter value (quoted or bare), then decides what follows.",
+    lexValue: "Reads the value: everything to the end of the line."
+  };
+
+  var STATE_COLOR = {
+    lexName: "var(--t-name)",
+    lexParamName: "var(--t-param-name)",
+    lexParamValue: "var(--t-param-value)",
+    lexValue: "var(--t-value)"
+  };
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+  function show(r) {
+    if (r === EOF) return "EOF";
+    if (r === "\n") return "⏎";
+    if (r === " ") return "␣";
+    if (r === "\t") return "⇥";
+    return "“" + r + "”";
+  }
+
+  // --- unfolding (same rule as the Go pre-pass) ---
+  function unfold(s) {
+    s = s.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    var out = "";
+    var folds = 0;
+    for (var i = 0; i < s.length; i++) {
+      if (s[i] === "\n" && i + 1 < s.length && (s[i + 1] === " " || s[i + 1] === "\t")) {
+        i++; folds++; continue;
+      }
+      out += s[i];
+    }
+    return { text: out, folds: folds };
+  }
+
+  // ===== LEXER: build a scrubbable trace of micro-steps =====
+  function buildLexTrace(input) {
+    var frames = [];
+    var tokens = [];
+    var start = 0, pos = 0, width = 0;
+    var state = "lexName";
+    var errored = false;
+
+    function snap(action, desc, rune) {
+      frames.push({
+        state: state, action: action, desc: desc,
+        start: start, pos: pos, width: width,
+        rune: rune === undefined ? null : rune,
+        tokens: tokens.map(function (t) { return { type: t.type, val: t.val }; })
+      });
+    }
+    function next() {
+      if (pos >= input.length) { width = 0; return EOF; }
+      width = 1; var r = input[pos]; pos += 1; return r;
+    }
+    function backup() { pos -= width; }
+    function peek() { var r = next(); backup(); return r; }
+    function ignore() { start = pos; }
+    function emit(type) { tokens.push({ type: type, val: input.slice(start, pos) }); start = pos; }
+
+    function dNext(mk) { var r = next(); snap("read", mk(r), r); return r; }
+    function dBackup(d) { backup(); snap("backup", d); }
+    function dEmit(ty, d) { emit(ty); snap("emit", d); }
+    function dIgnore(d) { ignore(); snap("ignore", d); }
+    function dError(m) { tokens.push({ type: "error", val: m }); snap("error", m); errored = true; }
+
+    function lexName() {
+      while (true) {
+        var r = dNext(function (r) { return r === EOF ? "Nothing left between lines." : "Between lines: read " + show(r) + "."; });
+        if (r === EOF) { dEmit("EOF", "Input exhausted — emit EOF."); return null; }
+        if (r === "\n") { dIgnore("A blank line / leftover newline — ignore it and keep looking."); continue; }
+        dBackup(show(r) + " is the first character of a name — back up so the name scan includes it.");
+        break;
+      }
+      while (true) {
+        var r = dNext(function (r) { return "Read " + show(r) + " into the name."; });
+        if (r === EOF) { dError("Hit EOF in the middle of a name."); return null; }
+        if (r === ";") { dBackup("“;” ends the name — parameters follow."); dEmit("name", "Emit the NAME token."); dNext(function () { return "Step over the “;”."; }); dIgnore("Discard the “;” separator."); return "lexParamName"; }
+        if (r === ":") { dBackup("“:” ends the name — the value follows."); dEmit("name", "Emit the NAME token."); dNext(function () { return "Step over the “:”."; }); dIgnore("Discard the “:” separator."); return "lexValue"; }
+        if (r === "\n") { dError("Unexpected end of line inside a name."); return null; }
+      }
+    }
+    function lexParamName() {
+      while (true) {
+        var r = dNext(function (r) { return "Read " + show(r) + " into the parameter name."; });
+        if (r === EOF) { dError("EOF inside a parameter name."); return null; }
+        if (r === "=") { dBackup("“=” ends the parameter name."); dEmit("param-name", "Emit the PARAM-NAME token."); dNext(function () { return "Step over the “=”."; }); dIgnore("Discard the “=”."); return "lexParamValue"; }
+        if (r === "\n" || r === ":" || r === ";") { dError("Malformed parameter: no “=” before the delimiter."); return null; }
+      }
+    }
+    function lexParamValue() {
+      if (peek() === '"') {
+        dNext(function () { return "Opening quote — this is a quoted value, so delimiters inside are literal."; });
+        dIgnore("Drop the opening quote.");
+        while (true) {
+          var r = dNext(function (r) { return "Read " + show(r) + " inside the quoted value."; });
+          if (r === EOF || r === "\n") { dError("Unterminated quoted parameter value."); return null; }
+          if (r === '"') { dBackup("Closing quote ends the value."); dEmit("param-value", "Emit the PARAM-VALUE token."); dNext(function () { return "Step over the closing quote."; }); dIgnore("Drop the closing quote."); break; }
+        }
+      } else {
+        while (true) {
+          var r = dNext(function (r) { return "Read " + show(r) + " into the parameter value."; });
+          if (r === EOF) { dError("EOF inside a parameter value."); return null; }
+          if (r === "," || r === ";" || r === ":") { dBackup(show(r) + " ends this value."); dEmit("param-value", "Emit the PARAM-VALUE token."); break; }
+          if (r === "\n") { dError("Unexpected end of line in a parameter value."); return null; }
+        }
+      }
+      var d = dNext(function (r) {
+        if (r === ",") return "“,” — another value for the same parameter.";
+        if (r === ";") return "“;” — a new parameter follows.";
+        if (r === ":") return "“:” — the property value follows.";
+        return "Delimiter " + show(r) + ".";
+      });
+      if (d === ",") { dIgnore("Discard the “,”."); return "lexParamValue"; }
+      if (d === ";") { dIgnore("Discard the “;”."); return "lexParamName"; }
+      if (d === ":") { dIgnore("Discard the “:”."); return "lexValue"; }
+      dError("Unexpected character after a parameter value."); return null;
+    }
+    function lexValue() {
+      while (true) {
+        var r = dNext(function (r) { return r === EOF ? "Read to the end of input." : (r === "\n" ? "Reached the end of the line." : "Read " + show(r) + " into the value."); });
+        if (r === EOF) { dEmit("value", "Emit the VALUE token."); dEmit("EOF", "Emit EOF — scanning complete."); return null; }
+        if (r === "\n") { dBackup("Newline ends the value."); dEmit("value", "Emit the VALUE token."); dNext(function () { return "Step over the newline."; }); dIgnore("Discard the newline — back to lexName for the next line."); return "lexName"; }
+      }
+    }
+
+    var MAP = { lexName: lexName, lexParamName: lexParamName, lexParamValue: lexParamValue, lexValue: lexValue };
+    snap("enter", "Begin in lexName at position 0.");
+    while (state) {
+      var nextState = MAP[state]();
+      if (errored) break;
+      state = nextState;
+      if (state) snap("enter", "Enter " + state + ": " + STATE_BLURB[state]);
+    }
+    return { frames: frames, tokens: tokens, errored: errored };
+  }
+
+  // ===== PARSER: build a scrubbable trace over the token stream =====
+  function cloneComp(node, stackSet) {
+    return {
+      name: node.name,
+      open: stackSet.has(node),
+      props: node.props.map(function (p) {
+        return { name: p.name, value: p.value, params: p.params.map(function (pr) { return { name: pr.name, values: pr.values.slice() }; }) };
+      }),
+      children: node.children.map(function (c) { return cloneComp(c, stackSet); })
+    };
+  }
+
+  function buildParseTrace(tokens) {
+    var frames = [];
+    var i = 0;
+    var root = null;
+    var stack = [];
+    var building = null;
+
+    function snap(chip, action, desc, cursor) {
+      var stackSet = new Set(stack);
+      frames.push({
+        chip: chip, action: action, desc: desc, cursor: cursor,
+        stack: stack.map(function (c) { return c.name; }),
+        tree: root ? cloneComp(root, stackSet) : null,
+        building: building ? { name: building.name, value: building.value, done: building.done,
+          params: building.params.map(function (p) { return { name: p.name, values: p.values.slice() }; }) } : null
+      });
+    }
+
+    snap("read", "start", "The parser pulls tokens one at a time and keeps a stack of open components.", -1);
+
+    while (i < tokens.length) {
+      var it = tokens[i];
+      if (it.type === "error") { snap("error", "lexer error", "The lexer reported an error: " + it.val, i); return { frames: frames }; }
+      if (it.type === "EOF") {
+        if (stack.length) { snap("error", "unexpected end", "Reached EOF but " + stack[stack.length - 1].name + " was never closed.", i); return { frames: frames }; }
+        snap("done", "done", root ? "End of tokens. The tree is complete." : "End of tokens. The document was empty.", i);
+        return { frames: frames };
+      }
+      if (it.type === "name") {
+        building = { name: it.val, params: [], value: null, done: false };
+        snap("read", "read name", "New content line. Name = “" + it.val + "”. Now gather any parameters and the value.", i);
+        i++;
+        var finished = false;
+        while (!finished && i < tokens.length) {
+          var t = tokens[i];
+          if (t.type === "param-name") {
+            building.params.push({ name: t.val, values: [] });
+            snap("read", "read param", "Parameter “" + t.val + "” on this line.", i);
+            i++;
+          } else if (t.type === "param-value") {
+            if (building.params.length) building.params[building.params.length - 1].values.push(t.val);
+            snap("read", "read param value", "…its value is “" + t.val + "”.", i);
+            i++;
+          } else if (t.type === "value") {
+            building.value = t.val; building.done = true;
+            snap("read", "read value", "Value = “" + t.val + "”. The content line is complete — now decide what it means.", i);
+            i++;
+            if (!dispatch(building, i - 1)) return { frames: frames };
+            building = null;
+            finished = true;
+          } else {
+            snap("error", "unexpected token", "Unexpected token while reading a property.", i);
+            return { frames: frames };
+          }
+        }
+      } else {
+        snap("error", "unexpected token", "Unexpected " + it.type + " token at top level.", i);
+        return { frames: frames };
+      }
+    }
+    snap("done", "done", "End of tokens.", i);
+    return { frames: frames };
+
+    function dispatch(p, cursor) {
+      var up = p.name.toUpperCase();
+      if (up === "BEGIN") {
+        var c = { name: p.value, props: [], children: [] };
+        if (stack.length) stack[stack.length - 1].children.push(c);
+        else if (!root) root = c;
+        else { snap("error", "two roots", "A second top-level component (" + p.value + ") — there can be only one.", cursor); return false; }
+        stack.push(c);
+        snap("begin", "BEGIN", "BEGIN:" + p.value + " — open a new " + p.value + " component and push it on the stack.", cursor);
+        return true;
+      }
+      if (up === "END") {
+        if (!stack.length) { snap("error", "stray END", "END:" + p.value + " with nothing open on the stack.", cursor); return false; }
+        var top = stack[stack.length - 1];
+        if (top.name.toUpperCase() !== String(p.value).toUpperCase()) {
+          snap("error", "mismatch", "END:" + p.value + " does not match the open BEGIN:" + top.name + ".", cursor);
+          return false;
+        }
+        stack.pop();
+        snap("end", "END", "END:" + p.value + " — it matches the top of the stack, so close it and pop.", cursor);
+        return true;
+      }
+      if (!stack.length) { snap("error", "orphan", "Property " + p.name + " outside any component.", cursor); return false; }
+      stack[stack.length - 1].props.push({ name: p.name, value: p.value, params: p.params });
+      snap("property", "PROPERTY", "Attach property " + p.name + " to the open " + stack[stack.length - 1].name + ".", cursor);
+      return true;
+    }
+  }
+
+  // ===== State / rendering =====
+  var S = {
+    unfolded: "",
+    lex: { frames: [], i: 0 },
+    parse: { frames: [], i: 0 },
+    tab: "lex",
+    playing: false,
+    timer: null
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var input = $("input"), ribbon = $("ribbon");
+
+  function active() { return S.tab === "lex" ? S.lex : S.parse; }
+
+  function rebuild() {
+    var raw = input.value;
+    var uf = unfold(raw);
+    S.unfolded = uf.text;
+    var lex = buildLexTrace(uf.text);
+    S.lex = { frames: lex.frames, i: 0 };
+    S.parse = { frames: buildParseTrace(lex.tokens).frames, i: 0 };
+
+    var note = $("foldNote");
+    if (uf.folds > 0) {
+      note.hidden = false;
+      note.innerHTML = '<span class="fold-badge">unfolded</span> ' + uf.folds + ' continuation line' + (uf.folds > 1 ? 's' : '') + ' joined before scanning.';
+    } else {
+      note.hidden = true;
+    }
+    renderAll();
+  }
+
+  function renderAll() {
+    renderControls();
+    if (S.tab === "lex") renderLex(); else renderParse();
+  }
+
+  function renderControls() {
+    var a = active();
+    var n = a.frames.length;
+    $("counter").textContent = (n ? a.i + 1 : 0) + " / " + n;
+    var scrub = $("scrub");
+    scrub.max = Math.max(0, n - 1);
+    scrub.value = a.i;
+    $("btnPrev").disabled = a.i <= 0;
+    $("btnNext").disabled = a.i >= n - 1;
+  }
+
+  function renderLex() {
+    var f = S.lex.frames[S.lex.i];
+    if (!f) return;
+    var isErr = f.action === "error";
+    $("lexNarrate").classList.toggle("is-error", isErr);
+    var st = $("lexState");
+    st.textContent = f.state;
+    st.style.color = STATE_COLOR[f.state] || "var(--muted)";
+    $("lexAction").textContent = f.action;
+    $("lexDesc").textContent = f.desc;
+
+    $("vStart").textContent = f.start;
+    $("vPos").textContent = f.pos;
+    $("vWidth").textContent = f.width;
+    $("vRune").textContent = f.rune == null ? "–" : show(f.rune);
+
+    // ribbon
+    var U = S.unfolded, html = "";
+    for (var i = 0; i < U.length; i++) {
+      var ch = U[i], cls = "cell";
+      if (ch === "\n") cls += " nl"; else if (ch === " ") cls += " sp"; else if (ch === "\t") cls += " sp";
+      if (i < f.start) cls += " done";
+      else if (i < f.pos) cls += " tok";
+      if (i === f.pos) cls += " cursor";
+      var disp = ch === "\n" ? "⏎" : ch === " " ? "·" : ch === "\t" ? "⇥" : esc(ch);
+      html += '<span class="' + cls + '">' + disp + "</span>";
+      if (ch === "\n") html += "<br>";
+    }
+    if (f.pos >= U.length) html += '<span class="cell cursor end">∎</span>';
+    ribbon.innerHTML = html;
+    ribbon.style.setProperty("--tok-color", STATE_COLOR[f.state] || "var(--muted)");
+
+    // tokens
+    $("tokens").innerHTML = tokensHtml(f.tokens);
+    $("lexTokCount").textContent = f.tokens.length ? "(" + f.tokens.length + ")" : "";
+
+    // diagram
+    ["lexName", "lexParamName", "lexParamValue", "lexValue"].forEach(function (s) {
+      $("sd-" + s).classList.toggle("active", s === f.state);
+    });
+  }
+
+  function tokensHtml(toks) {
+    if (!toks.length) return '<span class="muted">No tokens yet.</span>';
+    return toks.map(function (t, idx) {
+      var cls = "token t-" + t.type + (idx === toks.length - 1 ? " latest" : "");
+      var val = t.type === "EOF" ? "" : '<span class="vl">' + esc(t.val) + "</span>";
+      return '<span class="' + cls + '"><span class="ty">' + t.type + "</span>" + val + "</span>";
+    }).join("");
+  }
+
+  function renderParse() {
+    var f = S.parse.frames[S.parse.i];
+    if (!f) return;
+    var isErr = f.chip === "error";
+    $("parseNarrate").classList.toggle("is-error", isErr);
+    var chip = $("parseChip");
+    chip.className = "chip " + (f.chip || "read");
+    chip.textContent = f.chip;
+    $("parseAction").textContent = f.action;
+    $("parseDesc").textContent = f.desc;
+
+    // token stream with cursor
+    var toks = S.lex.frames.length ? S.lex.frames[S.lex.frames.length - 1].tokens : [];
+    $("pTokens").innerHTML = toks.map(function (t, idx) {
+      var cls = "token t-" + t.type + (idx === f.cursor ? " latest" : "");
+      var dim = idx < f.cursor ? ' style="opacity:.45"' : "";
+      var val = t.type === "EOF" ? "" : '<span class="vl">' + esc(t.val) + "</span>";
+      return '<span class="' + cls + '"' + dim + '><span class="ty">' + t.type + "</span>" + val + "</span>";
+    }).join("");
+
+    // stack
+    var st = $("stack");
+    if (!f.stack.length) {
+      st.innerHTML = '<div class="empty">empty — nothing open</div>';
+    } else {
+      st.innerHTML = f.stack.map(function (name, idx) {
+        var top = idx === f.stack.length - 1;
+        return '<div class="frame' + (top ? " top" : "") + '"><span>' + esc(name) + "</span><span class=\"depth\">" + (top ? "top" : "depth " + idx) + "</span></div>";
+      }).join("");
+    }
+
+    // building property
+    var b = $("build");
+    if (!f.building) {
+      b.innerHTML = '<span class="muted">Between lines — nothing under construction.</span>';
+    } else {
+      var bd = f.building;
+      var rows = '<div class="row"><span class="lbl">name</span><span class="pname">' + esc(bd.name) + "</span></div>";
+      if (bd.params.length) {
+        rows += '<div class="row"><span class="lbl">params</span><span class="pparam">' +
+          bd.params.map(function (p) { return esc(p.name) + (p.values.length ? "=" + p.values.map(esc).join(",") : "…"); }).join("; ") + "</span></div>";
+      }
+      rows += '<div class="row"><span class="lbl">value</span>' +
+        (bd.done ? '<span class="pval">' + esc(bd.value) + "</span>" : '<span class="pending">reading…</span>') + "</div>";
+      b.innerHTML = rows;
+    }
+
+    // tree
+    var tree = $("tree");
+    tree.innerHTML = f.tree ? compHtml(f.tree) : '<span class="muted">(empty — no component opened yet)</span>';
+    $("treeCount").textContent = "";
+  }
+
+  function compHtml(c) {
+    var props = c.props.map(function (p) {
+      var params = p.params && p.params.length
+        ? '<span class="pparams">' + p.params.map(function (pr) { return esc(pr.name) + "=" + pr.values.map(esc).join(","); }).join("; ") + "</span>"
+        : "";
+      return '<li class="pnode"><span class="pname">' + esc(p.name) + "</span>" + params + '<span class="pval">' + esc(p.value) + "</span></li>";
+    }).join("");
+    var kids = c.children.map(compHtml).join("");
+    return '<div class="cnode' + (c.open ? " open" : "") + '"><div class="chead">' + esc(c.name) +
+      (c.open ? '<span class="badge-open">open</span>' : "") + "</div>" +
+      (props ? '<ul class="props">' + props + "</ul>" : "") + kids + "</div>";
+  }
+
+  // ===== controls =====
+  function go(delta) {
+    var a = active();
+    a.i = Math.max(0, Math.min(a.frames.length - 1, a.i + delta));
+    renderAll();
+  }
+  function seek(idx) {
+    var a = active();
+    a.i = Math.max(0, Math.min(a.frames.length - 1, idx));
+    renderAll();
+  }
+  function stop() {
+    S.playing = false;
+    if (S.timer) { clearInterval(S.timer); S.timer = null; }
+    $("playIcon").textContent = "▶";
+    $("playLabel").textContent = "Play";
+  }
+  function play() {
+    var a = active();
+    if (a.i >= a.frames.length - 1) a.i = 0; // replay from start
+    S.playing = true;
+    $("playIcon").textContent = "⏸";
+    $("playLabel").textContent = "Pause";
+    var fps = +$("speed").value;
+    S.timer = setInterval(function () {
+      var cur = active();
+      if (cur.i >= cur.frames.length - 1) { stop(); renderAll(); return; }
+      cur.i++; renderAll();
+    }, 1000 / fps);
+  }
+  function togglePlay() { if (S.playing) stop(); else play(); }
+
+  function setTab(name) {
+    stop();
+    S.tab = name;
+    var isLex = name === "lex";
+    $("tabLex").setAttribute("aria-selected", isLex);
+    $("tabParse").setAttribute("aria-selected", !isLex);
+    $("lexPanel").hidden = !isLex;
+    $("parsePanel").hidden = isLex;
+    $("pipeLex").classList.toggle("active", isLex);
+    $("pipeParse").classList.toggle("active", !isLex);
+    renderAll();
+  }
+
+  // ===== theme =====
+  function applyTheme(t) {
+    if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t);
+    else document.documentElement.removeAttribute("data-theme");
+    $("themeIcon").textContent = t === "dark" ? "●" : t === "light" ? "○" : "◑";
+  }
+  function initTheme() {
+    var t = "system";
+    try { t = localStorage.getItem("ics-lab-theme") || "system"; } catch (e) {}
+    applyTheme(t);
+    $("themeBtn").addEventListener("click", function () {
+      var cur;
+      try { cur = localStorage.getItem("ics-lab-theme") || "system"; } catch (e) { cur = "system"; }
+      var nextT = cur === "system" ? "light" : cur === "light" ? "dark" : "system";
+      try { localStorage.setItem("ics-lab-theme", nextT); } catch (e) {}
+      applyTheme(nextT);
+    });
+  }
+
+  // ===== wire up =====
+  $("btnPrev").addEventListener("click", function () { stop(); go(-1); });
+  $("btnNext").addEventListener("click", function () { stop(); go(1); });
+  $("btnReset").addEventListener("click", function () { stop(); seek(0); });
+  $("btnPlay").addEventListener("click", togglePlay);
+  $("scrub").addEventListener("input", function (e) { stop(); seek(+e.target.value); });
+  $("speed").addEventListener("input", function () { if (S.playing) { stop(); play(); } });
+  $("tabLex").addEventListener("click", function () { setTab("lex"); });
+  $("tabParse").addEventListener("click", function () { setTab("parse"); });
+  $("pipeLex").addEventListener("click", function () { setTab("lex"); });
+  $("pipeParse").addEventListener("click", function () { setTab("parse"); });
+  $("pipeLex").addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setTab("lex"); } });
+  $("pipeParse").addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setTab("parse"); } });
+
+  $("rescan").addEventListener("click", function () { stop(); rebuild(); });
+  $("preset").addEventListener("change", function (e) {
+    input.value = PRESETS[e.target.value] || "";
+    stop(); rebuild();
+  });
+  var typeTimer = null;
+  input.addEventListener("input", function () {
+    if (typeTimer) clearTimeout(typeTimer);
+    typeTimer = setTimeout(function () { stop(); rebuild(); }, 350);
+  });
+
+  document.addEventListener("keydown", function (e) {
+    var tag = (e.target.tagName || "").toLowerCase();
+    if (tag === "textarea" || tag === "input" || tag === "select") return;
+    if (e.key === "ArrowRight") { e.preventDefault(); stop(); go(1); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); stop(); go(-1); }
+    else if (e.key === " ") { e.preventDefault(); togglePlay(); }
+  });
+
+  // boot
+  initTheme();
+  input.value = PRESETS.min;
+  $("pipeLex").classList.add("active");
+  rebuild();
+})();
+</script>
